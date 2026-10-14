@@ -1,0 +1,122 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// 1. Configuración de Baremos por Estrato Jerárquico
+model StratumConfig {
+  id                 Int      @id @default(autoincrement())
+  stratum            Int      @unique // 1: Jefatura, 2: Gerencia, 3: C-Level
+  stratum_name       String
+  sic_weight         Float    @default(0.5)
+  sac_weight         Float    @default(0.5)
+  population_mean    Float    @default(60.0)
+  population_std_dev Float    @default(8.5)
+  updated_at         DateTime @updatedAt
+}
+
+// 2. Catálogo Maestro de Competencias (C1 a C16) y Textos de Impacto
+model CompetencyCatalog {
+  id              String   @id // Ej: 'C1', 'C2'...
+  name            String
+  category        String
+  pillar          String   // Decisión, Ejecución, Empoderamiento, Política
+  description     String   @db.Text
+  business_impact String   @db.Text
+  career_impact   String   @db.Text
+  is_core_eight   Boolean  @default(true) // Distingue las 8 principales del reporte de las 16 de aspiración
+  updated_at      DateTime @updatedAt
+}
+
+// 3. Matriz de Pesos TIRT (Alimentada por el Backoffice Excel)
+model TirtWeightMatrix {
+  id            Int      @id @default(autoincrement())
+  block_id      Int      // 1 (Triad), 2 (Likert), 3 (SJT)
+  question_id   String   // Ej: 'B1_TRIAD_01', 'SJT_01'
+  option_key    String   // Ej: 'opt_A', 'most_opt_A', 'least_opt_C'
+  competency_id String   // Ej: 'C1', 'SIC', 'SAC'
+  weight        Float    // Pesos TIRT: +2, +1, -1, -2
+  updated_at    DateTime @updatedAt
+
+  @@unique([block_id, question_id, option_key, competency_id])
+}
+
+// 4. Registro de Clientes / Ejecutivos Evaluados (Paso 0)
+model Client {
+  id              String       @id @default(uuid())
+  nombre          String
+  apellido        String
+  empresa         String
+  area            String
+  cargo           String
+  email           String
+  pais            String
+  telefono        String
+  hierarchy_level Int          // 1, 2 o 3
+  created_at      DateTime     @default(now())
+  assessments     Assessment[]
+
+  @@index([email])
+}
+
+// 5. Cabecera de Auditoría y Resultados Consolidados
+model Assessment {
+  id                 String          @id @default(uuid())
+  client_id          String
+  client             Client          @relation(fields: [client_id], references: [id], onDelete: Cascade)
+  status             String          @default("IN_PROGRESS") // IN_PROGRESS, COMPLETED
+  is_active          Boolean         @default(true)
+  crm_stage          String          @default("DIAGNOSTICO") // DIAGNOSTICO, CONTACTADO, KICKOFF_AGENDADO, EN_MENTORING, CERRADO
+  admin_notes        String?         @db.Text
+  sic_score          Float?
+  sac_score          Float?
+  global_score       Float?
+  global_sten        Int?
+  z_score            Float?
+  audit_verdict      String?
+  calculated_payload Json?           // Guarda el JSON completo de CalculatedResults inmutable
+  started_at         DateTime        @default(now())
+  completed_at       DateTime?
+  raw_responses      RawResponse[]
+
+  @@index([client_id])
+}
+
+// 6. Almacenamiento Inmutable de Respuestas Crudas y Telemetría
+model RawResponse {
+  id              String     @id @default(uuid())
+  assessment_id   String
+  assessment      Assessment @relation(fields: [assessment_id], references: [id], onDelete: Cascade)
+  block_id        Int        // 1, 2, 3, 4
+  question_id     String
+  selected_option String     @db.Text // Valor o JSON stringificado
+  latency_ms      Int        // Telemetría de tiempo de respuesta en milisegundos
+  created_at      DateTime   @default(now())
+
+  @@unique([assessment_id, block_id, question_id])
+}
+
+// 7. Control de Licencias y Lista Blanca de Acceso (Gatekeeper)
+model AuthorizedAccess {
+  id             String    @id @default(uuid())
+  email          String    @unique
+  nombre         String?
+  empresa        String?
+  access_code    String    @default("innova2026")
+  magic_token    String    @unique @default(uuid())
+  source         String    @default("ADMIN_VIP") // ADMIN_VIP, EXCEL_BULK, HOTMART
+  status         String    @default("AVAILABLE") // AVAILABLE, IN_PROGRESS, USED, REVOKED
+  max_uses       Int       @default(1)
+  used_count     Int       @default(0)
+  last_reset_at  DateTime?
+  created_at     DateTime  @default(now())
+  updated_at     DateTime  @updatedAt
+
+  @@index([email])
+  @@index([magic_token])
+}
+
